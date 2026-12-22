@@ -320,23 +320,23 @@ stan_out="$(docker exec -u rstudio -e HOME=/home/rstudio \
   # The fixture mount is read only and CmdStan writes the compiled binary
   # beside the program, so compile from a copy.
   stan <- file.path(work, Sys.getenv("STAN_BASE"))
-  invisible(file.copy(file.path("/smoke-fixtures", Sys.getenv("STAN_BASE")), stan, overwrite = TRUE))
+  if (!file.copy(file.path("/smoke-fixtures", Sys.getenv("STAN_BASE")), stan, overwrite = TRUE)) {
+    stop("could not copy the Stan program into ", work, call. = FALSE)
+  }
   # Compile before looking for the data file. Compiling needs no data, and a
   # missing data file must never stand in for a program that does not compile.
   # stanc runs on its own first, so a failure in the C++ build that follows
   # comes from the build step and not from the stanc check of the program.
-  # Creating the model object runs neither, so it stays outside both stages: a
-  # failure there takes the line for a run that reached no stage marker.
-  mod <- cmdstanr::cmdstan_model(stan, compile = FALSE)
   tryCatch(
-    mod$check_syntax(),
+    cmdstanr::check_syntax_stan_file(stan),
     error = function(e) {
       cat("stage:stanc\n")
       stop(conditionMessage(e), call. = FALSE)
     }
   )
-  invisible(tryCatch(
-    mod$compile(),
+  # cmdstan_model() compiles the program before it returns.
+  mod <- tryCatch(
+    cmdstanr::cmdstan_model(stan),
     error = function(e) {
       # When make fails while cmdstanr reads CmdStan flags, before the build
       # starts, the error keeps the stderr of make and nothing prints it. Print it
@@ -349,7 +349,7 @@ stan_out="$(docker exec -u rstudio -e HOME=/home/rstudio \
       cat("stage:cxx\n")
       stop(conditionMessage(e), call. = FALSE)
     }
-  ))
+  )
   data_src <- file.path("/smoke-fixtures", Sys.getenv("DATA_BASE"))
   if (!file.exists(data_src)) {
     cat("stage:data\n")
@@ -383,8 +383,7 @@ stan_out="$(docker exec -u rstudio -e HOME=/home/rstudio \
   # A threaded build compiles main_threads.o into the CmdStan tree. The image
   # ships no main_threads.o, so this build has to write there, and it fails
   # when the rstudio user cannot. The unthreaded build above uses the shipped
-  # main.o. A separate copy keeps the two builds from sharing one executable,
-  # and, as above, creating the model object stays outside the build stage.
+  # main.o. A separate copy keeps the two builds from sharing one executable.
   main_threads <- file.path(cmdstanr::cmdstan_path(), "src", "cmdstan", "main_threads.o")
   had_main_threads <- file.exists(main_threads)
   twork <- file.path(tempdir(), "smoke-threads")
@@ -393,9 +392,8 @@ stan_out="$(docker exec -u rstudio -e HOME=/home/rstudio \
   if (!file.copy(stan, tstan, overwrite = TRUE)) {
     stop("could not copy the Stan program into ", twork, call. = FALSE)
   }
-  tmod <- cmdstanr::cmdstan_model(tstan, compile = FALSE)
-  invisible(tryCatch(
-    tmod$compile(cpp_options = list(stan_threads = TRUE)),
+  tmod <- tryCatch(
+    cmdstanr::cmdstan_model(tstan, cpp_options = list(stan_threads = TRUE)),
     error = function(e) {
       err <- e[["stderr"]]
       if (is.character(err)) {
@@ -405,7 +403,7 @@ stan_out="$(docker exec -u rstudio -e HOME=/home/rstudio \
       cat("stage:thread-build\n")
       stop(conditionMessage(e), call. = FALSE)
     }
-  ))
+  )
   if (!file.exists(main_threads)) {
     cat("stage:thread-build\n")
     stop("the threaded build left no ", main_threads, call. = FALSE)
@@ -436,8 +434,7 @@ stan_out="$(docker exec -u rstudio -e HOME=/home/rstudio \
     cat("stage:thread-sample\n")
     stop("the threaded chain did not finish: return codes ", paste(codes, collapse = " "), call. = FALSE)
   }
-  # cmdstanr runs a non threaded executable with one thread and only warns, so
-  # check the thread count the run recorded.
+  # Check the thread count the run recorded, not only the one requested.
   nthreads <- tfit$metadata()$threads_per_chain
   if (!identical(as.integer(nthreads), 2L)) {
     cat("stage:thread-sample\n")
